@@ -18,9 +18,7 @@ Tampermonkey 腳本：在富學寶典（iedu.foxconn.com）的「晉升課程」
 ## 安裝
 
 1. 在瀏覽器安裝 [Tampermonkey](https://www.tampermonkey.net/)。
-2. 開啟 [fxbd-autoplay.user.js](https://raw.githubusercontent.com/WZZan/fxbd-autoplay/main/fxbd-autoplay.user.js)，按「安裝」。
-
-更新時重新開啟同一個連結，再按「更新」。
+2. 開啟 [Greasy Fork 頁面](https://greasyfork.org/zh-TW/scripts/613774)，按「安裝此腳本」。之後有新版時，Tampermonkey 會從 Greasy Fork 更新。
 
 ## 使用方式
 
