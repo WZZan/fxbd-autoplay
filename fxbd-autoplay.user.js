@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         富學寶典自動播放
 // @namespace    fxbd-autoplay
-// @version      1.0
+// @version      1.1
 // @description  自動播放晉升課程未完成的影片，播完自動跳下一章、下一門課
 // @match        https://iedu.foxconn.com/public/user/promotionCourse*
 // @match        https://iedu.foxconn.com/public/play/playCourse*
@@ -47,6 +47,7 @@
     panel.innerHTML = `
       <div style="font-weight:bold;margin-bottom:6px">🎬 自動播放</div>
       <div id="fxbd-status">初始化中…</div>
+      <div id="fxbd-note" style="color:#f1c40f;max-width:260px"></div>
       <div style="margin-top:8px">
         <button id="fxbd-stop" style="background:#e74c3c;color:#fff;border:none;padding:4px 14px;border-radius:5px;cursor:pointer;font-size:13px">停止</button>
       </div>
@@ -81,6 +82,13 @@
     const el = document.getElementById('fxbd-status');
     if (el) el.textContent = text;
     log(text);
+  }
+
+  function setNote(text) {
+    const el = document.getElementById('fxbd-note');
+    if (!el || el.textContent === text) return;
+    el.textContent = text;
+    if (text) log(text);
   }
 
   // ── promotionCourse page: collect courses ──
@@ -220,9 +228,47 @@
 
   let pollTimer = null;
   const REWIND_SEC = 15;
+  const MAX_PLAY_TRIES = 10;     // 連續幾次檢查都播不起來就重新整理
+  const MAX_RELOADS = 3;         // 重新整理的次數上限
+  const HEALTHY_TICKS = 10;      // 連續幾次檢查都有在播，才把重整次數歸零
+  const RELOAD_KEY = 'fxbd_reloads';
+
+  function tryPlay(video) {
+    const p = video.play();
+    if (!p) return;
+    p.catch(e => {
+      if (e.name === 'AbortError') return; // 換影片或又被暫停，下次檢查會再試
+      if (e.name === 'NotAllowedError') {
+        video.muted = true; // 靜音後瀏覽器通常就允許自動播放
+        blocked = true;
+        setNote('⚠ 瀏覽器擋下自動播放，請點一下頁面');
+      } else {
+        setNote(`⚠ 播放失敗：${e.name}`);
+      }
+    });
+  }
+
+  let blocked = false;
+
+  // 播不起來太多次時重新整理；回傳 true 表示已安排重整
+  function reloadIfAllowed() {
+    const n = Number(sessionStorage.getItem(RELOAD_KEY)) || 0;
+    if (n >= MAX_RELOADS) {
+      setNote(`⚠ 已重新整理 ${n} 次仍無法播放，請檢查網路或登入狀態`);
+      return false;
+    }
+    sessionStorage.setItem(RELOAD_KEY, String(n + 1));
+    setNote(`⚠ 一直播不起來，重新整理頁面（${n + 1}/${MAX_RELOADS}）`);
+    location.reload();
+    return true;
+  }
 
   function startProgressPoll(video) {
     if (pollTimer) clearInterval(pollTimer);
+
+    let failTries = 0;
+    let healthyTicks = 0;
+    let lastTime = video.currentTime;
 
     pollTimer = setInterval(() => {
       const state = getState();
@@ -243,10 +289,29 @@
       }
 
       // ── keep video playing if it got paused ──
-      if (video.paused && video.currentTime > 0 && !video.ended) {
-        const playBtn = document.querySelector('.vjs-play-control');
-        if (playBtn) playBtn.click();
-        log('影片被暫停，已恢復播放');
+      // 停在 0 秒（剛換章節）也要處理，所以不檢查 currentTime
+      const advanced = video.currentTime !== lastTime;
+      lastTime = video.currentTime;
+      if (advanced) {
+        failTries = 0;
+        blocked = false;
+        setNote('');
+        if (++healthyTicks >= HEALTHY_TICKS) sessionStorage.removeItem(RELOAD_KEY);
+      } else {
+        healthyTicks = 0;
+      }
+
+      if (!video.ended && (video.paused || video.error)) {
+        // 被瀏覽器擋下時重整也沒用，只持續重試
+        if (++failTries > MAX_PLAY_TRIES && !blocked) {
+          failTries = 0;
+          if (reloadIfAllowed()) {
+            clearInterval(pollTimer);
+            return;
+          }
+        }
+        log(`影片停在 ${formatTime(video.currentTime)}，嘗試恢復播放`);
+        tryPlay(video);
       }
 
       // ── video ended or stuck near end but chapter not complete → rewind and replay ──
