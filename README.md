@@ -43,3 +43,7 @@ Tampermonkey 腳本：在富學寶典（iedu.foxconn.com）的「晉升課程」
 ## 資料儲存
 
 播放清單和勾選結果只存在瀏覽器的 `localStorage` 與 `sessionStorage`，腳本不會把資料傳到其他地方。
+
+## 授權
+
+[MIT](LICENSE)

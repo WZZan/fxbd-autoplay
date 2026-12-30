@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name         富學寶典自動播放
 // @namespace    fxbd-autoplay
-// @version      1.2
+// @version      1.2.1
 // @description  自動播放晉升課程未完成的影片（可勾選課程），播完自動跳下一章、下一門課
 // @match        https://iedu.foxconn.com/public/user/promotionCourse*
 // @match        https://iedu.foxconn.com/public/play/playCourse*
+// @license      MIT
 // @grant        none
 // ==/UserScript==
 
