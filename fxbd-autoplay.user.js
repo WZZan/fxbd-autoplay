@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         富學寶典自動播放
 // @namespace    fxbd-autoplay
-// @version      1.1
-// @description  自動播放晉升課程未完成的影片，播完自動跳下一章、下一門課
+// @version      1.2
+// @description  自動播放晉升課程未完成的影片（可勾選課程），播完自動跳下一章、下一門課
 // @match        https://iedu.foxconn.com/public/user/promotionCourse*
 // @match        https://iedu.foxconn.com/public/play/playCourse*
 // @grant        none
@@ -12,6 +12,7 @@
   'use strict';
 
   const STORAGE_KEY = 'fxbd_autoplay';
+  const SELECTION_KEY = 'fxbd_selection'; // 記住勾選
   const MIN_DELAY = 3000;
   const MAX_DELAY = 7000;
 
@@ -57,7 +58,7 @@
     // draggable
     let dragging = false, ox, oy;
     panel.addEventListener('mousedown', e => {
-      if (e.target.tagName === 'BUTTON') return;
+      if (e.target.tagName === 'BUTTON' || e.target.closest('#fxbd-picker')) return;
       dragging = true;
       ox = e.clientX - panel.offsetLeft;
       oy = e.clientY - panel.offsetTop;
@@ -91,44 +92,189 @@
     if (text) log(text);
   }
 
-  // ── promotionCourse page: collect courses ──
+  // ── promotionCourse page: pick courses ──
+
+  function parseDuration(text) {
+    const m = text.match(/(\d+(?::\d{2}){1,2})(?!\d)/);
+    return m ? m[1].split(':').reduce((acc, n) => acc * 60 + Number(n), 0) : 0;
+  }
+
+  // 讀取一個分區內的課程；已完成的課不會顯示學分
+  function readCourses(selector, seen) {
+    const list = [];
+    for (const li of document.querySelectorAll(`${selector} li`)) {
+      const link = li.querySelector('a[href*="playCourse?courseId="]');
+      const id = link?.href.match(/courseId=(\d+)/)?.[1];
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const credit = [...li.querySelectorAll('.small_title')]
+        .map(p => p.textContent.match(/[:：]\s*(\d+(?:\.\d+)?)\s*分/))
+        .find(Boolean);
+      list.push({
+        id,
+        name: li.querySelector('h3 a, h4 a')?.textContent.trim() || li.querySelector('img')?.alt || id,
+        credit: credit ? Number(credit[1]) : 0,
+        seconds: parseDuration(li.querySelector('.modality')?.textContent || ''),
+        done: !!li.querySelector('i.complete'),
+      });
+    }
+    return list;
+  }
+
+  // 頁首的「已得/目標」學分：第 1 格必修、第 2 格選修
+  function readElectiveCredit() {
+    const m = document.querySelectorAll('.xueshi')[1]?.textContent.match(/([\d.]+)\s*\/\s*([\d.]+)/);
+    return m ? { earned: Number(m[1]), target: Number(m[2]) } : { earned: 0, target: 8 };
+  }
+
+  // 找出總時長最短、學分合計達到 need 的組合；湊不滿時回傳 null
+  function pickShortest(courses, need) {
+    const cap = Math.ceil(need * 10);
+    if (cap <= 0) return [];
+    const best = Array(cap + 1).fill(null);
+    best[0] = { seconds: 0, ids: [] };
+    for (const c of courses) {
+      if (!c.credit || !c.seconds) continue;
+      const gain = Math.round(c.credit * 10);
+      for (let have = cap - 1; have >= 0; have--) {
+        if (!best[have]) continue;
+        const to = Math.min(cap, have + gain);
+        const seconds = best[have].seconds + c.seconds;
+        if (!best[to] || seconds < best[to].seconds) {
+          best[to] = { seconds, ids: [...best[have].ids, c.id] };
+        }
+      }
+    }
+    return best[cap] && best[cap].ids;
+  }
+
+  function formatLength(sec) {
+    const min = Math.round(sec / 60);
+    const h = Math.floor(min / 60);
+    return h ? `${h} 小時 ${min % 60} 分鐘` : `${min} 分鐘`;
+  }
+
+  // 選修記「有勾的」、必修記「取消的」，新出現的必修課才會預設勾選
+  function loadSelection() {
+    let v = null;
+    try { v = JSON.parse(localStorage.getItem(SELECTION_KEY)); } catch { /* 格式壞掉就用預設 */ }
+    return { skipped: new Set(v?.skipped || []), electives: new Set(v?.electives || []) };
+  }
 
   function handleCourseList() {
     createPanel();
+    document.getElementById('fxbd-stop').style.display = 'none';
     setStatus('正在收集課程清單…');
+    setTimeout(showPicker, 1000);
+  }
 
-    setTimeout(() => {
-      const links = document.querySelectorAll('a[href*="playCourse?courseId="]');
-      const courses = [];
-      const seen = new Set();
+  function showPicker() {
+    const seen = new Set();
+    const requiredAll = readCourses('#store_course', seen);
+    const electiveAll = readCourses('#study_over', seen);
+    const total = requiredAll.length + electiveAll.length;
+    if (total === 0) {
+      setStatus('找不到任何課程');
+      return;
+    }
 
-      for (const link of links) {
-        const m = link.href.match(/courseId=(\d+)/);
-        if (!m || seen.has(m[1])) continue;
-        seen.add(m[1]);
+    const required = requiredAll.filter(c => !c.done);
+    const elective = electiveAll.filter(c => !c.done);
+    const doneCount = total - required.length - elective.length;
+    setStatus(doneCount ? `已完成 ${doneCount} 門，以下是還沒看完的` : '請勾選要播放的課程');
 
-        const heading = link.closest('li')?.querySelector('h3 a, h4 a');
-        const name = heading ? heading.textContent.trim()
-                   : link.querySelector('img')?.alt
-                   || link.textContent.trim()
-                   || m[1];
-        courses.push({ id: m[1], name });
+    const { earned, target } = readElectiveCredit();
+    const need = Math.max(0, target - earned);
+    const saved = loadSelection();
+    const boxes = new Map(); // courseId → checkbox
+
+    const make = (tag, style, text) => {
+      const el = document.createElement(tag);
+      if (style) el.style.cssText = style;
+      if (text) el.textContent = text;
+      return el;
+    };
+    const button = (text, color, onClick) => {
+      const b = make('button', `background:${color};color:#fff;border:none;padding:4px 10px;border-radius:5px;cursor:pointer;font-size:13px;margin-right:6px`, text);
+      b.type = 'button';
+      b.addEventListener('click', onClick);
+      return b;
+    };
+
+    const picker = make('div', 'cursor:default;width:380px;max-width:80vw');
+    picker.id = 'fxbd-picker';
+    const list = make('div', 'max-height:50vh;overflow-y:auto;margin:6px 0');
+    picker.appendChild(list);
+
+    const addSection = (title, courses, isChecked) => {
+      list.appendChild(make('div', 'font-weight:bold;margin-top:8px;color:#f39c12', title));
+      if (!courses.length) list.appendChild(make('div', 'opacity:.7', '都看完了 ✅'));
+      for (const c of courses) {
+        const row = make('label', 'display:flex;gap:6px;align-items:center;margin:0;padding:2px 0;font-weight:normal;cursor:pointer');
+        const box = make('input', 'margin:0;flex:none');
+        box.type = 'checkbox';
+        box.checked = isChecked(c);
+        box.addEventListener('change', update);
+        boxes.set(c.id, box);
+        const name = make('span', 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap', c.name);
+        name.title = c.name;
+        row.append(box, name,
+          make('span', 'flex:none;width:52px;text-align:right', c.credit ? `${c.credit} 分` : '－'),
+          make('span', 'flex:none;width:64px;text-align:right;opacity:.75', c.seconds ? formatTime(c.seconds) : '－'));
+        list.appendChild(row);
       }
+    };
 
-      if (courses.length === 0) {
-        setStatus('找不到任何課程');
-        return;
-      }
+    addSection('必修', required, c => !saved.skipped.has(c.id));
+    addSection('選修', elective, c => saved.electives.has(c.id));
 
-      const state = { courses, idx: 0, active: true };
-      setState(state);
-      setStatus(`找到 ${courses.length} 門課，準備開始…`);
+    const setElectives = ids => {
+      for (const c of elective) boxes.get(c.id).checked = ids.includes(c.id);
+      update();
+    };
+    const tools = make('div', 'margin:6px 0');
+    tools.append(
+      button(need ? `最省時間湊滿 ${need} 分` : '選修已達標', '#2980b9', () => {
+        const ids = pickShortest(elective, need);
+        if (ids) setElectives(ids);
+        else setNote('⚠ 剩下的選修全選也湊不滿學分');
+      }),
+      button('清除選修', '#7f8c8d', () => setElectives([])));
+
+    const summary = make('div', 'border-top:1px solid #555;padding-top:6px;margin-bottom:8px;white-space:pre-line');
+    const start = button('開始播放', '#27ae60', () => {
+      const courses = chosen().map(({ id, name }) => ({ id, name }));
+      if (!courses.length) return;
+      setState({ courses, idx: 0, active: true });
+      start.disabled = true;
+      setStatus(`共 ${courses.length} 門課，準備開始…`);
       log('課程清單: ' + courses.map((c, i) => `${i + 1}. ${c.name}`).join(', '));
+      location.href = '/public/play/playCourse?courseId=' + courses[0].id;
+    });
+    picker.append(tools, summary, start);
 
-      setTimeout(() => {
-        location.href = '/public/play/playCourse?courseId=' + courses[0].id;
-      }, randomDelay());
-    }, 2000);
+    const isOn = c => boxes.get(c.id).checked;
+    const chosen = () => [...required, ...elective].filter(isOn); // 先必修、後選修
+
+    function update() {
+      setNote('');
+      localStorage.setItem(SELECTION_KEY, JSON.stringify({
+        skipped: required.filter(c => !isOn(c)).map(c => c.id),
+        electives: elective.filter(isOn).map(c => c.id),
+      }));
+      const credit = earned + elective.filter(isOn).reduce((n, c) => n + c.credit, 0);
+      const picked = chosen();
+      const lack = target - credit;
+      summary.textContent =
+        `選修 ${credit} / ${target} 分 ${lack > 0 ? `⚠ 還差 ${lack} 分` : '✅'}` +
+        (earned ? `（含已得 ${earned} 分）` : '') +
+        `\n共 ${picked.length} 門，影片總長 ${formatLength(picked.reduce((n, c) => n + c.seconds, 0))}`;
+      start.disabled = !picked.length;
+      start.style.opacity = picked.length ? '1' : '.5';
+    }
+
+    document.getElementById('fxbd-note').after(picker);
+    update();
   }
 
   // ── playCourse page: auto-play chapters ──
